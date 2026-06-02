@@ -5,8 +5,8 @@ import numpy as np
 
 # ۱. تنظیمات اولیه صفحه وب
 st.set_page_config(page_title="SurenTech Pro RAG Bot", page_icon="🛡️", layout="centered")
-st.title("🛡️ دستیار هوشمند پایگاه دانش سورن‌تک (نسخه RAG مقیاس‌پذیر)")
-st.write("این بات با معماری واقعی RAG (تکه‌تکه کردن اسناد و جستجوی برداری) توسعه یافته است.")
+st.title("🛡️ دستیار هوشمند پایگاه دانش سورن‌تک (نسخه RAG مقیاس‌پذیر و بهینه‌شده)")
+st.write("این مینی‌بات با معماری بهینه‌شده RAG، پردازش دسته‌ای بردارها (Batch Embedding) و بازیابی Top-K توسعه یافته است.")
 
 # منوی سمت چپ برای دریافت API Key
 api_key = st.sidebar.text_input("Gemini API Key", type="password", help="کلید API خود را وارد کنید")
@@ -30,7 +30,6 @@ def prepare_documents():
             if filename.endswith(".md") or filename.endswith(".txt"):
                 with open(os.path.join(docs_path, filename), "r", encoding="utf-8") as f:
                     content = f.read()
-                    # متن طولانی فایل را به تکه‌های ۵۰۰ کاراکتری تقسیم می‌کنیم
                     chunks = get_text_chunks(content)
                     for idx, chunk in enumerate(chunks):
                         all_chunks.append({
@@ -49,9 +48,30 @@ def cosine_similarity(v1, v2):
 if api_key:
     genai.configure(api_key=api_key)
     
-    # بارگذاری اسناد و آماده‌سازی برای سرچ
-    with st.spinner("در حال پردازش و آماده‌سازی پایگاه دانش مقیاس‌پذیر..."):
-        chunks_data = prepare_documents()
+    # 🔥 بهینه‌سازی بزرگ: ساخت و کش کردن وکتور استور در Session State تا فقط یک‌بار در شروع برنامه اجرا شود
+    if "vector_store" not in st.session_state:
+        with st.spinner("در حال پردازش اسناد و تولید بردارها به صورت دسته‌ای (Batch Embedding)..."):
+            chunks_data = prepare_documents()
+            if chunks_data:
+                try:
+                    # ارسال کل تکه‌ها در یک ریکوئست واحد به API برای مقیاس‌پذیری واقعی (جلوگیری از Loop API Call)
+                    texts_to_embed = [item["text"] for item in chunks_data]
+                    emb_resp = genai.embed_content(
+                        model="models/text-embedding-004",
+                        contents=texts_to_embed
+                    )
+                    
+                    # ذخیره بردارها در کنار متن‌ها
+                    for i, embedding in enumerate(emb_resp['embedding']):
+                        chunks_data[i]["embedding"] = embedding
+                    
+                    st.session_state.vector_store = chunks_data
+                    st.sidebar.success(f"⚡ {len(chunks_data)} تکه متن با موفقیت بردارسازی و کش شدند!")
+                except Exception as e:
+                    st.error(f"خطا در ساخت وکتور استور: {str(e)}")
+                    st.session_state.vector_store = []
+            else:
+                st.session_state.vector_store = []
 
     # ۴. مدیریت تاریخچه چت (Memory)
     if "messages" not in st.session_state:
@@ -69,44 +89,38 @@ if api_key:
         st.session_state.messages.append({"role": "user", "content": user_query})
 
         with st.chat_message("assistant"):
-            with st.spinner("در حال جستجوی برداری (Vector Search) در اسناد..."):
+            with st.spinner("در حال جستجوی برداری هوشمند..."):
                 try:
-                    # الف) تبدیل سوال کاربر به بردار (Embedding)
+                    # الف) تبدیل سوال کاربر به بردار (فقط ۱ بار صدا زدن API)
                     query_emb_resp = genai.embed_content(
                         model="models/text-embedding-004",
                         contents=user_query
                     )
                     query_vector = query_emb_resp['embedding']
 
-                    # ب) بردارسازی تکه‌های اسناد و پیدا کردن شبیه‌ترین تکه به سوال کاربر
-                    best_chunk = None
-                    highest_similarity = -1
+                    # ب) محاسبه شباهت با بردارها در حافظه محلی سیستم (سرعت فوق‌العاده بالا بدون ریکوئست شبکه)
+                    scored_chunks = []
+                    for item in st.session_state.get("vector_store", []):
+                        similarity = cosine_similarity(query_vector, item["embedding"])
+                        scored_chunks.append((similarity, item))
 
-                    for item in chunks_data:
-                        # تبدیل تکه متن به بردار
-                        chunk_emb_resp = genai.embed_content(
-                            model="models/text-embedding-004",
-                            contents=item["text"]
-                        )
-                        chunk_vector = chunk_emb_resp['embedding']
-                        
-                        # محاسبه میزان شباهت سوال با این تکه متن
-                        similarity = cosine_similarity(query_vector, chunk_vector)
-                        if similarity > highest_similarity:
-                            highest_similarity = similarity
-                            best_chunk = item
+                    # مرتب‌سازی بر اساس بیشترین شباهت
+                    scored_chunks.sort(key=lambda x: x[0], reverse=True)
 
-                    # ج) اگر شباهت خیلی کم بود یعنی سوال ربطی به شرکت ندارد
-                    if highest_similarity < 0.3 or best_chunk is None:
+                    # 🔥 پیاده‌سازی سیستم هوشمند Top-K (بازیابی ۳ تکه برتر به جای ۱ تکه برای جامعیت پاسخ)
+                    top_k = 3
+                    relevant_chunks = [item for score, item in scored_chunks[:top_k] if score >= 0.3]
+
+                    if not relevant_chunks:
                         response_text = "من فقط به سوالات مربوط به شرکت سورن‌تک پاسخ می‌دهم و اطلاعاتی در این زمینه در مستندات شرکت یافت نشد."
                     else:
-                        # د) فرستادن «فقط و فقط تکه مرتبط» به LLM به عنوان Context
-                        context_text = best_chunk["text"]
-                        source_info = best_chunk["source"]
+                        # ترکیب محتوای تکه‌های برتر و ساخت کانتکست غنی‌تر برای LLM
+                        context_text = "\n\n".join([item["text"] for item in relevant_chunks])
+                        sources = ", ".join(list(set([item["source"] for item in relevant_chunks])))
                         
                         system_instruction = f"""
                         شما کارشناس رسمی شرکت 'سورن‌تک' هستید. 
-                        فقط بر اساس مستندات زیر به کاربر پاسخ دهید. اگر پاسخ در متن نیست، حدس نزنید.
+                        فقط بر اساس مستندات مرتبط زیر به کاربر پاسخ دهید. اگر پاسخ در متن نیست، حدس نزنید.
                         لحن شما کاملاً اداری و محترمانه باشد.
                         
                         مستندات مرتبط بازیابی شده:
@@ -119,7 +133,7 @@ if api_key:
                         )
                         
                         response = model.generate_content(user_query)
-                        response_text = response.text + f"\n\n*(📌 منبع ارجاع: {source_info})*"
+                        response_text = response.text + f"\n\n*(📌 منابع ارجاع: {sources})*"
 
                     st.markdown(response_text)
                     st.session_state.messages.append({"role": "assistant", "content": response_text})

@@ -2,14 +2,23 @@ import streamlit as st
 import google.generativeai as genai
 import os
 import numpy as np
+from dotenv import load_dotenv
+
+# لود کردن فایل .env برای خواندن کلید امنیتی
+load_dotenv()
 
 # ۱. تنظیمات اولیه صفحه وب
 st.set_page_config(page_title="SurenTech Pro RAG Bot", page_icon="🛡️", layout="centered")
-st.title("🛡️ دستیار هوشمند پایگاه دانش سورن‌تک (نسخه RAG مقیاس‌پذیر و بهینه‌شده)")
-st.write("این مینی‌بات با معماری بهینه‌شده RAG، پردازش دسته‌ای بردارها (Batch Embedding) و بازیابی Top-K توسعه یافته است.")
+st.title("🛡️ دستیار هوشمند پایگاه دانش سورن‌تک")
+st.write("این مینی‌بات با معماری بهینه‌شده RAG، پردازش دسته‌ای بردارها (Batch Embedding) و امنیت بالا توسعه یافته است.")
 
-# منوی سمت چپ برای دریافت API Key
-api_key = st.sidebar.text_input("Gemini API Key", type="password", help="کلید API خود را وارد کنید")
+# بررسی وجود کلید در فایل .env
+api_key = os.getenv("GEMINI_API_KEY")
+
+if not api_key:
+    api_key = st.sidebar.text_input("Gemini API Key", type="password", help="کلید API خود را وارد کنید")
+else:
+    st.sidebar.success("🔑 کلید API به صورت امن از محیط سیستم لود شد.")
 
 # ۲. تابع تکه‌تکه کردن هوشمند متن (Chunking)
 def get_text_chunks(text, chunk_size=500, overlap=100):
@@ -48,25 +57,21 @@ def cosine_similarity(v1, v2):
 if api_key:
     genai.configure(api_key=api_key)
     
-    # 🔥 بهینه‌سازی بزرگ: ساخت و کش کردن وکتور استور در Session State تا فقط یک‌بار در شروع برنامه اجرا شود
+    # ساخت و کش کردن وکتور استور در Session State
     if "vector_store" not in st.session_state:
-        with st.spinner("در حال پردازش اسناد و تولید بردارها به صورت دسته‌ای (Batch Embedding)..."):
+        with st.spinner("در حال پردازش اسناد و تولید بردارها به صورت دسته‌ای..."):
             chunks_data = prepare_documents()
             if chunks_data:
                 try:
-                    # ارسال کل تکه‌ها در یک ریکوئست واحد به API برای مقیاس‌پذیری واقعی (جلوگیری از Loop API Call)
                     texts_to_embed = [item["text"] for item in chunks_data]
+                    # 🔥 اصلاح شد: تغییر contents به content برای هماهنگی با کتابخانه گوگل
                     emb_resp = genai.embed_content(
                         model="models/text-embedding-004",
-                        contents=texts_to_embed
+                        content=texts_to_embed
                     )
-                    
-                    # ذخیره بردارها در کنار متن‌ها
                     for i, embedding in enumerate(emb_resp['embedding']):
                         chunks_data[i]["embedding"] = embedding
-                    
                     st.session_state.vector_store = chunks_data
-                    st.sidebar.success(f"⚡ {len(chunks_data)} تکه متن با موفقیت بردارسازی و کش شدند!")
                 except Exception as e:
                     st.error(f"خطا در ساخت وکتور استور: {str(e)}")
                     st.session_state.vector_store = []
@@ -77,12 +82,10 @@ if api_key:
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
-    # نمایش چت‌های قبلی
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # دریافت سوال کاربر
     if user_query := st.chat_input("سوال خود را بپرسید..."):
         with st.chat_message("user"):
             st.markdown(user_query)
@@ -91,30 +94,26 @@ if api_key:
         with st.chat_message("assistant"):
             with st.spinner("در حال جستجوی برداری هوشمند..."):
                 try:
-                    # الف) تبدیل سوال کاربر به بردار (فقط ۱ بار صدا زدن API)
+                    # 🔥 اصلاح شد: تغییر contents به content برای رفع ارور
                     query_emb_resp = genai.embed_content(
                         model="models/text-embedding-004",
-                        contents=user_query
+                        content=user_query
                     )
                     query_vector = query_emb_resp['embedding']
 
-                    # ب) محاسبه شباهت با بردارها در حافظه محلی سیستم (سرعت فوق‌العاده بالا بدون ریکوئست شبکه)
                     scored_chunks = []
                     for item in st.session_state.get("vector_store", []):
                         similarity = cosine_similarity(query_vector, item["embedding"])
                         scored_chunks.append((similarity, item))
 
-                    # مرتب‌سازی بر اساس بیشترین شباهت
                     scored_chunks.sort(key=lambda x: x[0], reverse=True)
 
-                    # 🔥 پیاده‌سازی سیستم هوشمند Top-K (بازیابی ۳ تکه برتر به جای ۱ تکه برای جامعیت پاسخ)
                     top_k = 3
                     relevant_chunks = [item for score, item in scored_chunks[:top_k] if score >= 0.3]
 
                     if not relevant_chunks:
                         response_text = "من فقط به سوالات مربوط به شرکت سورن‌تک پاسخ می‌دهم و اطلاعاتی در این زمینه در مستندات شرکت یافت نشد."
                     else:
-                        # ترکیب محتوای تکه‌های برتر و ساخت کانتکست غنی‌تر برای LLM
                         context_text = "\n\n".join([item["text"] for item in relevant_chunks])
                         sources = ", ".join(list(set([item["source"] for item in relevant_chunks])))
                         
@@ -141,4 +140,4 @@ if api_key:
                 except Exception as e:
                     st.error(f"خطایی رخ داد: {str(e)}")
 else:
-    st.info("💡 لطفاً برای فعال‌سازی سیستم RAG، کلید Gemini API خود را در منوی سمت چپ وارد کنید.")
+    st.info("💡 لطفاً برای فعال‌سازی سیستم، کلید Gemini API خود را وارد کنید یا فایل .env را تنظیم کنید.")

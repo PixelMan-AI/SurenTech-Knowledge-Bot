@@ -1,14 +1,25 @@
-# کانتکست و راهنمای ایجنت (AGENT CONTEXT)
+# Agent Context & System Architecture
 
-**به پروژه مینی‌بات سورن‌تک خوش آمدید.** اگر شما یک هوش مصنوعی توسعه‌دهنده (مانند Claude Code یا Cursor) هستید، این فایل راهنمای اصلی شما برای فهم ساختار و توسعه پروژه است.
+If you are an AI developer (e.g., Claude Code, Cursor) resuming this project, here is the technical layout and architectural context.
 
-## ۱. ساختار پوشه‌ها و فایل‌ها
-- `/docs/`: منبع اصلی دانش سیستم. شامل فایل‌های متنی شرکت (قوانین مرخصی، FAQ و راهنمای محصول).
-- `/agentic-brain/`: مستندات مهندسی و تعامل با AI (همین پوشه).
-- `app.py`: فایل اصلی برنامه پایتون و فرانت‌اند Streamlit.
-- `requirements.txt`: لیست کتابخانه‌های پایتونی مورد نیاز پروژه.
+## 🛠️ Tech Stack & Dependencies
+- **Core Language:** Python 3.10+
+- **Frontend UI:** Streamlit (utilizing `st.session_state` for local vector store caching and chat memory).
+- **AI Ecosystem:** `google-generativeai` (Gemini SDK).
+- **Mathematical Processing:** `numpy` (vector manipulations and native cosine similarity computations).
+- **Environment Management:** `python-dotenv` (secure credentials loading).
 
-## ۲. قوانین طلایی توسعه (Strict Rules)
-1. **اصل Groundedness (عدم توهم):** این بات یک کارشناس رسمی شرکت است. تحت هیچ شرایطی نباید پاسخی خارج از اسناد موجود در پوشه `docs/` تولید کند. اگر سوالی خارج از اسناد بود، بات باید محترمانه بگوید: «من فقط به سوالات مربوط به شرکت سورن‌تک پاسخ می‌دهم.»
-2. **پایداری فرانت‌اند:** برای ظاهر برنامه حتماً از کامپوننت‌های نیتیو وب‌اپلیکیشن Streamlit استفاده شود تا لودینگ و تاریخچه چت به درستی مدیریت شوند.
-3. **امنیت پرامپت:** سیستم باید در برابر Prompt Injection (تلاش کاربر برای دور زدن قوانین بات) مقاوم باشد.
+## 🧠 Architecture Decisions
+1. **Chunking Strategy:** Fixed-size chunking (Size: 500 characters, Overlap: 100 characters) via custom Python implementation.
+2. **Vectorization:** `models/text-embedding-004` applied as **Batch Embedding** on application startup.
+3. **Retrieval Pipeline:** Matches user query embedding against the cached vector store using `numpy` dot products. Extracts **Top-K (k=3)** relevant chunks.
+4. **LLM Reasoning:** `gemini-1.5-flash` with concrete system instructions to enforce alignment and strictly block out-of-scope answers (Threshold $< 0.3$).
+
+## 📁 Directory Structure
+```text
+├── .env                  # Local sensitive API keys (Git-ignored)
+├── .gitignore            # Specifying files to exclude from source control
+├── app.py                # Main Streamlit application containing the RAG pipeline
+├── requirements.txt      # Production dependencies
+├── docs/                 # SurenTech knowledge base markdown assets
+└── agentic-brain/        # Project blueprint and operational metrics

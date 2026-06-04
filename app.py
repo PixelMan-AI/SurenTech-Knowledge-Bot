@@ -2,6 +2,8 @@ import streamlit as st
 import google.generativeai as genai
 import os
 import numpy as np
+import pickle
+import time
 from dotenv import load_dotenv
 
 # لود کردن فایل .env برای خواندن کلید امنیتی
@@ -19,6 +21,18 @@ if not api_key:
     api_key = st.sidebar.text_input("Gemini API Key", type="password", help="کلید API خود را وارد کنید")
 else:
     st.sidebar.success("🔑 کلید API به صورت امن از محیط سیستم لود شد.")
+
+# 💾 نام فایل ذخیره‌سازی بردارها روی هارد دیسک
+CACHE_FILE = "vector_store_cache.pkl"
+
+# 🛠️ دکمه خلاقانه در سایدبار برای زمانی که فایل جدیدی به پوشه docs اضافه کردی
+if st.sidebar.button("🔄 بروزرسانی و بردارسازی مجدد اسناد"):
+    if os.path.exists(CACHE_FILE):
+        os.remove(CACHE_FILE)
+    if "vector_store" in st.session_state:
+        del st.session_state.vector_store
+    st.sidebar.info("حافظه محلی پاک شد. سیستم در حال پردازش مجدد...")
+    st.rerun()
 
 # ۲. تابع تکه‌تکه کردن هوشمند متن (Chunking)
 def get_text_chunks(text, chunk_size=500, overlap=100):
@@ -57,26 +71,68 @@ def cosine_similarity(v1, v2):
 if api_key:
     genai.configure(api_key=api_key)
     
-    # ساخت و کش کردن وکتور استور در Session State
+    # مدیریت هوشمند پایگاه داده برداری (ترکیب دیسک و Session State)
     if "vector_store" not in st.session_state:
-        with st.spinner("در حال پردازش اسناد و تولید بردارها به صورت دسته‌ای..."):
-            chunks_data = prepare_documents()
-            if chunks_data:
+        # اولویت اول: خواندن از روی هارد دیسک در صورت وجود
+        if os.path.exists(CACHE_FILE):
+            with st.spinner("📦 در حال بارگذاری سریع بردارها از هارد دیسک (بدون مصرف سهمیه API)..."):
                 try:
-                    texts_to_embed = [item["text"] for item in chunks_data]
-                    # 🔥 اصلاح شد: تغییر contents به content برای هماهنگی با کتابخانه گوگل
-                    emb_resp = genai.embed_content(
-                        model="models/text-embedding-004",
-                        content=texts_to_embed
-                    )
-                    for i, embedding in enumerate(emb_resp['embedding']):
-                        chunks_data[i]["embedding"] = embedding
-                    st.session_state.vector_store = chunks_data
+                    with open(CACHE_FILE, "rb") as f:
+                        st.session_state.vector_store = pickle.load(f)
+                    st.sidebar.success("✅ پایگاه دانش با موفقیت از دیسک لود شد.")
                 except Exception as e:
-                    st.error(f"خطا در ساخت وکتور استور: {str(e)}")
+                    st.sidebar.error(f"خطا در خواندن فایل کش: {e}")
+
+        # اولویت دوم: اگر فایل کش نبود، برو سراغ سرور گوگل با لایه محافظتی هوشمند
+        if "vector_store" not in st.session_state or not st.session_state.vector_store:
+            with st.spinner("⏳ حافظه محلی یافت نشد. در حال تولید بردارها با مکانیسم مدیریت خطای ۴۲۹..."):
+                chunks_data = prepare_documents()
+                if chunks_data:
+                    try:
+                        texts_to_embed = [item["text"] for item in chunks_data]
+                        
+                        # 🔥 بهینه‌سازی کلیدی: افزایش سایز دسته به ۹۰ جهت کاهش شدید تعداد درخواست‌ها
+                        batch_size = 90
+                        all_embeddings = []
+                        
+                        for i in range(0, len(texts_to_embed), batch_size):
+                            batch = texts_to_embed[i:i + batch_size]
+                            
+                            # 🛡️ لایه محافظتی: حلقه تلاش مجدد هوشمند در صورت مواجهه با لیمیت گوگل
+                            for attempt in range(4):
+                                try:
+                                    emb_resp = genai.embed_content(
+                                        model="models/gemini-embedding-001",
+                                        content=batch
+                                    )
+                                    all_embeddings.extend(emb_resp['embedding'])
+                                    break  # موفقیت‌آمیز بود؛ خروج از حلقه تلاش مجدد
+                                except Exception as e:
+                                    if "429" in str(e) and attempt < 3:
+                                        # نمایش هشدار در محیط استریم‌لیت و خواب هوشمند ۱۲ ثانیه‌ای
+                                        st.warning(f"⚠️ سرور گوگل شلوغ است. تلاش مجدد ({attempt + 1}/3)... توقف ۱۲ ثانیه‌ای برای بازنشانی سهمیه.")
+                                        time.sleep(12)
+                                    else:
+                                        raise e  # اگر خطای دیگری بود یا تلاش‌ها تمام شد، خطا را گزارش کن
+                            
+                            time.sleep(1.0)  # استراحت کوتاه بین دسته‌ها
+                        
+                        # اتصال بردارهای تولید شده به تکه‌های متناظر
+                        for i, embedding in enumerate(all_embeddings):
+                            chunks_data[i]["embedding"] = embedding
+                            
+                        st.session_state.vector_store = chunks_data
+                        
+                        # 💾 ذخیره فوری روی دیسک (این خط در صورت موفقیت کل دسته‌ها فقط یک‌بار اجرا می‌شود)
+                        with open(CACHE_FILE, "wb") as f:
+                            pickle.dump(chunks_data, f)
+                            
+                        st.success("وکتور استور با موفقیت ساخته و روی هارد دیسک ذخیره شد! 💾🎉")
+                    except Exception as e:
+                        st.error(f"خطا در ساخت وکتور استور: {str(e)}")
+                        st.session_state.vector_store = []
+                else:
                     st.session_state.vector_store = []
-            else:
-                st.session_state.vector_store = []
 
     # ۴. مدیریت تاریخچه چت (Memory)
     if "messages" not in st.session_state:
@@ -94,9 +150,9 @@ if api_key:
         with st.chat_message("assistant"):
             with st.spinner("در حال جستجوی برداری هوشمند..."):
                 try:
-                    # 🔥 اصلاح شد: تغییر contents به content برای رفع ارور
+                    # تولید امبدینگ برای تک‌سوال کاربر
                     query_emb_resp = genai.embed_content(
-                        model="models/text-embedding-004",
+                        model="models/gemini-embedding-001",
                         content=user_query
                     )
                     query_vector = query_emb_resp['embedding']

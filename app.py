@@ -83,22 +83,22 @@ if api_key:
                 except Exception as e:
                     st.sidebar.error(f"خطا در خواندن فایل کش: {e}")
 
-        # اولویت دوم: اگر فایل کش نبود، برو سراغ سرور گوگل با لایه محافظتی هوشمند
+        # اولویت دوم: اگر فایل کش نبود، برو سراغ سرور گوگل با الگوریتم موازنه ترافیک
         if "vector_store" not in st.session_state or not st.session_state.vector_store:
-            with st.spinner("⏳ حافظه محلی یافت نشد. در حال تولید بردارها با مکانیسم مدیریت خطای ۴۲۹..."):
+            with st.spinner("⏳ حافظه محلی یافت نشد. در حال تولید بردارها با مکانیسم موازنه ترافیک (Anti-429 & Anti-504)..."):
                 chunks_data = prepare_documents()
                 if chunks_data:
                     try:
                         texts_to_embed = [item["text"] for item in chunks_data]
                         
-                        # 🔥 بهینه‌سازی کلیدی: افزایش سایز دسته به ۹۰ جهت کاهش شدید تعداد درخواست‌ها
-                        batch_size = 90
+                        # 🎯 نقطه تعادل: دسته های ۲۵ تایی برای جلوگیری از سنگینی و خطای ۵۰۴
+                        batch_size = 25
                         all_embeddings = []
                         
                         for i in range(0, len(texts_to_embed), batch_size):
                             batch = texts_to_embed[i:i + batch_size]
                             
-                            # 🛡️ لایه محافظتی: حلقه تلاش مجدد هوشمند در صورت مواجهه با لیمیت گوگل
+                            # 🛡️ حلقه تلاش مجدد هوشمند برای مهار هر نوع خطای شبکه یا سهمیه
                             for attempt in range(4):
                                 try:
                                     emb_resp = genai.embed_content(
@@ -106,16 +106,20 @@ if api_key:
                                         content=batch
                                     )
                                     all_embeddings.extend(emb_resp['embedding'])
-                                    break  # موفقیت‌آمیز بود؛ خروج از حلقه تلاش مجدد
+                                    break  # موفقیت‌آمیز بود؛ خروج از حلقه تلاش مجدد برای این دسته
                                 except Exception as e:
-                                    if "429" in str(e) and attempt < 3:
-                                        # نمایش هشدار در محیط استریم‌لیت و خواب هوشمند ۱۲ ثانیه‌ای
-                                        st.warning(f"⚠️ سرور گوگل شلوغ است. تلاش مجدد ({attempt + 1}/3)... توقف ۱۲ ثانیه‌ای برای بازنشانی سهمیه.")
-                                        time.sleep(12)
+                                    err_msg = str(e)
+                                    if ("429" in err_msg or "quota" in err_msg.lower()) and attempt < 3:
+                                        st.warning(f"⚠️ محدودیت ترافیک (429). تلاش مجدد ({attempt + 1}/3)... توقف ۱۵ ثانیه‌ای.")
+                                        time.sleep(15)
+                                    elif ("504" in err_msg or "deadline" in err_msg.lower() or "stream" in err_msg.lower()) and attempt < 3:
+                                        st.warning(f"⚠️ قطع ارتباط سرور (504). تلاش مجدد ({attempt + 1}/3)... توقف ۵ ثانیه‌ای.")
+                                        time.sleep(5)
                                     else:
-                                        raise e  # اگر خطای دیگری بود یا تلاش‌ها تمام شد، خطا را گزارش کن
+                                        raise e  # خطای غیرمنتظره یا اتمام دفعات تلاش مجدد
                             
-                            time.sleep(1.0)  # استراحت کوتاه بین دسته‌ها
+                            # ⏱️ ضربه‌گیر زمانی: ۱.۲ ثانیه استراحت مطلق بین دسته‌ها برای تضمین عدم وقوع خطای ۴۲۹
+                            time.sleep(1.2)
                         
                         # اتصال بردارهای تولید شده به تکه‌های متناظر
                         for i, embedding in enumerate(all_embeddings):
@@ -123,7 +127,7 @@ if api_key:
                             
                         st.session_state.vector_store = chunks_data
                         
-                        # 💾 ذخیره فوری روی دیسک (این خط در صورت موفقیت کل دسته‌ها فقط یک‌بار اجرا می‌شود)
+                        # 💾 ذخیره فوری روی دیسک برای همیشه
                         with open(CACHE_FILE, "wb") as f:
                             pickle.dump(chunks_data, f)
                             
@@ -183,7 +187,7 @@ if api_key:
                         """
                         
                         model = genai.GenerativeModel(
-                            model_name="gemini-1.5-flash",
+                            model_name="gemini-2.5-flash",
                             system_instruction=system_instruction
                         )
                         
